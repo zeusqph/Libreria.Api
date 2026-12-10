@@ -404,24 +404,18 @@ interface IStorage
 // LOCAL STORAGE
 // ==========================================
 
-class LocalStorage(IConfiguration configuration) : IStorage
+class LocalStorage(IWebHostEnvironment env) : IStorage
 {
     public async Task<string> Save(IFormFile f)
     {
-        var storagePath = configuration["Storage:Path"]
-            ?? "wwwroot/uploads";
-
-        var dir = Path.Combine(
-            Directory.GetCurrentDirectory(),
-            storagePath
-        );
+        var root = env.WebRootPath ?? Path.Combine(env.ContentRootPath, "wwwroot");
+        var dir = Path.Combine(root, "uploads");
 
         Directory.CreateDirectory(dir);
 
         var name = $"{Guid.NewGuid()}{Path.GetExtension(f.FileName)}";
 
         using var fs = File.Create(Path.Combine(dir, name));
-
         await f.CopyToAsync(fs);
 
         return $"/uploads/{name}";
