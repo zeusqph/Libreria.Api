@@ -4,9 +4,10 @@ using Microsoft.AspNetCore.Authentication.JwtBearer; using Microsoft.EntityFrame
 
 var b = WebApplication.CreateBuilder(args);
 
-var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
+/*var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
 
 b.WebHost.UseUrls($"http://0.0.0.0:{port}");
+*/
 var cfg = b.Configuration;
 var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(cfg["Jwt:Key"]!));
 b.Services.AddDbContext<Db>(o =>
