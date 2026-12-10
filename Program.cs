@@ -34,7 +34,14 @@ b.Services.AddDbContext<Db>(o =>
 b.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
     o.TokenValidationParameters = new() { IssuerSigningKey = key, ValidateIssuer = false, ValidateAudience = false });
 b.Services.AddAuthorization();
-b.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins("http://localhost:4200").AllowAnyHeader().AllowAnyMethod()));
+b.Services.AddCors(o => o.AddDefaultPolicy(p =>
+    p.WithOrigins(
+        "http://localhost:4200",
+        "https://milibreria-front.vercel.app"
+    )
+    .AllowAnyHeader()
+    .AllowAnyMethod()
+));
 // Local en desarrollo, S3 en producción (appsettings: Storage:Provider = "S3")
 if (cfg["Storage:Provider"] == "S3") b.Services.AddSingleton<IStorage, S3Storage>(); else b.Services.AddSingleton<IStorage, LocalStorage>();
 
