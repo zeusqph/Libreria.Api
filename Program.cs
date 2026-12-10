@@ -241,7 +241,18 @@ async Task Fill(Book bk, HttpRequest r, IStorage st)
 
     if (f.Files.Count > 0)
     {
-        bk.ImageUrl = await st.Save(f.Files[0]);
+        var file = f.Files[0];
+
+        Console.WriteLine($"Archivo recibido: {file.FileName}");
+        Console.WriteLine($"Tamaño: {file.Length}");
+
+        bk.ImageUrl = await st.Save(file);
+
+        Console.WriteLine($"Imagen guardada en: {bk.ImageUrl}");
+    }
+    else
+    {
+        Console.WriteLine("No se recibió ningún archivo.");
     }
 }
 
