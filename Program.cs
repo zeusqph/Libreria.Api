@@ -1,15 +1,29 @@
-using System.Globalization; using System.IdentityModel.Tokens.Jwt; using System.Security.Claims; using System.Text;
-using Amazon; using Amazon.S3; using Amazon.S3.Model;
-using Microsoft.AspNetCore.Authentication.JwtBearer; using Microsoft.EntityFrameworkCore; using Microsoft.IdentityModel.Tokens;
+
+using System.Globalization;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
+
+using Amazon;
+using Amazon.S3;
+using Amazon.S3.Model;
+
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 
 var b = WebApplication.CreateBuilder(args);
 
-/*var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
-
-b.WebHost.UseUrls($"http://0.0.0.0:{port}");
-*/
 var cfg = b.Configuration;
-var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(cfg["Jwt:Key"]!));
+
+var key = new SymmetricSecurityKey(
+    Encoding.UTF8.GetBytes(cfg["Jwt:Key"]!)
+);
+
+// ==========================================
+// DATABASE
+// ==========================================
+
 b.Services.AddDbContext<Db>(o =>
 {
     var provider = cfg["Database:Provider"];
@@ -31,21 +45,67 @@ b.Services.AddDbContext<Db>(o =>
         o.UseSqlite(connectionString);
     }
 });
-b.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
-    o.TokenValidationParameters = new() { IssuerSigningKey = key, ValidateIssuer = false, ValidateAudience = false });
+
+// ==========================================
+// JWT AUTHENTICATION
+// ==========================================
+
+b.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(o =>
+    {
+        o.TokenValidationParameters = new()
+        {
+            IssuerSigningKey = key,
+            ValidateIssuer = false,
+            ValidateAudience = false
+        };
+    });
+
 b.Services.AddAuthorization();
-b.Services.AddCors(o => o.AddDefaultPolicy(p =>
-    p.WithOrigins(
-        "http://localhost:4200",
-        "https://milibreria-front.vercel.app"
-    )
-    .AllowAnyHeader()
-    .AllowAnyMethod()
-));
-// Local en desarrollo, S3 en producción (appsettings: Storage:Provider = "S3")
-if (cfg["Storage:Provider"] == "S3") b.Services.AddSingleton<IStorage, S3Storage>(); else b.Services.AddSingleton<IStorage, LocalStorage>();
+
+// ==========================================
+// CORS
+// ==========================================
+
+b.Services.AddCors(options =>
+{
+    options.AddPolicy("FrontendPolicy", policy =>
+    {
+        policy
+            .WithOrigins(
+                "http://localhost:4200",
+                "https://milibreria-front.vercel.app",
+                "https://milibreria-front-1zkn1r762-zeushqp-6729.vercel.app"
+            )
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+
+// ==========================================
+// STORAGE
+// ==========================================
+
+if (cfg["Storage:Provider"] == "S3")
+{
+    b.Services.AddSingleton<IStorage, S3Storage>();
+}
+else
+{
+    b.Services.AddSingleton<IStorage, LocalStorage>();
+}
+
+// ==========================================
+// BUILD APPLICATION
+// ==========================================
 
 var app = b.Build();
+
+// ==========================================
+// DATABASE MIGRATIONS AND ADMIN SEED
+// ==========================================
+
 using (var s = app.Services.CreateScope())
 {
     var db = s.ServiceProvider.GetRequiredService<Db>();
@@ -65,68 +125,262 @@ using (var s = app.Services.CreateScope())
         db.SaveChanges();
     }
 }
-/*
-using (var s = app.Services.CreateScope()) {
-    var db = s.ServiceProvider.GetRequiredService<Db>(); db.Database.EnsureCreated();
-    if (!db.Users.Any()) { db.Users.Add(new User { Name = "Administrador", Email = "admin@libreria.com", Role = "Admin", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Admin123*") }); db.SaveChanges(); }
-}
-*/
-app.UseCors(); app.UseStaticFiles(); app.UseAuthentication(); app.UseAuthorization();
 
-string Token(User u) => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
-    claims: new[] { new Claim(ClaimTypes.Name, u.Name), new Claim(ClaimTypes.Role, u.Role) },
-    expires: DateTime.UtcNow.AddHours(8), signingCredentials: new(key, SecurityAlgorithms.HmacSha256)));
+// ==========================================
+// MIDDLEWARE
+// ==========================================
 
-app.MapPost("/api/auth/register", async (Reg r, Db db) => {
-    if (await db.Users.AnyAsync(u => u.Email == r.Email)) return Results.BadRequest("El correo ya está registrado");
-    var u = new User { Name = r.Name, Email = r.Email, Role = "Cliente", PasswordHash = BCrypt.Net.BCrypt.HashPassword(r.Password) };
-    db.Users.Add(u); await db.SaveChangesAsync();
-    return Results.Ok(new { token = Token(u), name = u.Name, role = u.Role });
+app.UseStaticFiles();
+
+app.UseRouting();
+
+app.UseCors("FrontendPolicy");
+
+app.UseAuthentication();
+
+app.UseAuthorization();
+
+// ==========================================
+// JWT TOKEN
+// ==========================================
+
+string Token(User u) =>
+    new JwtSecurityTokenHandler().WriteToken(
+        new JwtSecurityToken(
+            claims: new[]
+            {
+                new Claim(ClaimTypes.Name, u.Name),
+                new Claim(ClaimTypes.Role, u.Role)
+            },
+            expires: DateTime.UtcNow.AddHours(8),
+            signingCredentials: new SigningCredentials(
+                key,
+                SecurityAlgorithms.HmacSha256
+            )
+        )
+    );
+
+// ==========================================
+// AUTHENTICATION ENDPOINTS
+// ==========================================
+
+// REGISTER
+
+app.MapPost("/api/auth/register", async (Reg r, Db db) =>
+{
+    if (await db.Users.AnyAsync(u => u.Email == r.Email))
+    {
+        return Results.BadRequest("El correo ya está registrado");
+    }
+
+    var u = new User
+    {
+        Name = r.Name,
+        Email = r.Email,
+        Role = "Cliente",
+        PasswordHash = BCrypt.Net.BCrypt.HashPassword(r.Password)
+    };
+
+    db.Users.Add(u);
+
+    await db.SaveChangesAsync();
+
+    return Results.Ok(new
+    {
+        token = Token(u),
+        name = u.Name,
+        role = u.Role
+    });
 });
-app.MapPost("/api/auth/login", async (Login l, Db db) => {
+
+// LOGIN
+
+app.MapPost("/api/auth/login", async (Login l, Db db) =>
+{
     var u = await db.Users.FirstOrDefaultAsync(x => x.Email == l.Email);
-    if (u == null || !BCrypt.Net.BCrypt.Verify(l.Password, u.PasswordHash)) return Results.BadRequest("Credenciales incorrectas");
-    return Results.Ok(new { token = Token(u), name = u.Name, role = u.Role });
+
+    if (u == null || !BCrypt.Net.BCrypt.Verify(l.Password, u.PasswordHash))
+    {
+        return Results.BadRequest("Credenciales incorrectas");
+    }
+
+    return Results.Ok(new
+    {
+        token = Token(u),
+        name = u.Name,
+        role = u.Role
+    });
 });
 
-app.MapGet("/api/books", async (Db db) => await db.Books.OrderBy(x => x.Title).ToListAsync()).RequireAuthorization();
+// ==========================================
+// BOOKS
+// ==========================================
 
-async Task Fill(Book bk, HttpRequest r, IStorage st) {
+// GET BOOKS
+
+app.MapGet("/api/books", async (Db db) =>
+    await db.Books.OrderBy(x => x.Title).ToListAsync()
+).RequireAuthorization();
+
+// FILL BOOK DATA
+
+async Task Fill(Book bk, HttpRequest r, IStorage st)
+{
     var f = await r.ReadFormAsync();
-    bk.Title = f["title"]; bk.Author = f["author"]; bk.Description = f["description"];
-    bk.Price = decimal.Parse(f["price"], CultureInfo.InvariantCulture); bk.Stock = int.Parse(f["stock"]);
-    if (f.Files.Count > 0) bk.ImageUrl = await st.Save(f.Files[0]);
+
+    bk.Title = f["title"];
+    bk.Author = f["author"];
+    bk.Description = f["description"];
+
+    bk.Price = decimal.Parse(
+        f["price"],
+        CultureInfo.InvariantCulture
+    );
+
+    bk.Stock = int.Parse(f["stock"]);
+
+    if (f.Files.Count > 0)
+    {
+        bk.ImageUrl = await st.Save(f.Files[0]);
+    }
 }
-app.MapPost("/api/books", async (HttpRequest r, Db db, IStorage st) => {
-    var bk = new Book(); await Fill(bk, r, st); db.Books.Add(bk); await db.SaveChangesAsync(); return Results.Ok(bk);
-}).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapPut("/api/books/{id:int}", async (int id, HttpRequest r, Db db, IStorage st) => {
-    var bk = await db.Books.FindAsync(id); if (bk == null) return Results.NotFound();
-    await Fill(bk, r, st); await db.SaveChangesAsync(); return Results.Ok(bk);
-}).RequireAuthorization(p => p.RequireRole("Admin"));
-app.MapDelete("/api/books/{id:int}", async (int id, Db db) => {
-    var bk = await db.Books.FindAsync(id); if (bk == null) return Results.NotFound();
-    db.Books.Remove(bk); await db.SaveChangesAsync(); return Results.NoContent();
+
+// CREATE BOOK
+
+app.MapPost("/api/books", async (HttpRequest r, Db db, IStorage st) =>
+{
+    var bk = new Book();
+
+    await Fill(bk, r, st);
+
+    db.Books.Add(bk);
+
+    await db.SaveChangesAsync();
+
+    return Results.Ok(bk);
+
 }).RequireAuthorization(p => p.RequireRole("Admin"));
 
-// El cliente confirma que pagó por Yape -> se descuenta el stock
-app.MapPost("/api/checkout", async (List<Item> items, Db db) => {
-    foreach (var i in items) {
+// UPDATE BOOK
+
+app.MapPut("/api/books/{id:int}", async (int id, HttpRequest r, Db db, IStorage st) =>
+{
+    var bk = await db.Books.FindAsync(id);
+
+    if (bk == null)
+    {
+        return Results.NotFound();
+    }
+
+    await Fill(bk, r, st);
+
+    await db.SaveChangesAsync();
+
+    return Results.Ok(bk);
+
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+
+// DELETE BOOK
+
+app.MapDelete("/api/books/{id:int}", async (int id, Db db) =>
+{
+    var bk = await db.Books.FindAsync(id);
+
+    if (bk == null)
+    {
+        return Results.NotFound();
+    }
+
+    db.Books.Remove(bk);
+
+    await db.SaveChangesAsync();
+
+    return Results.NoContent();
+
+}).RequireAuthorization(p => p.RequireRole("Admin"));
+
+// ==========================================
+// CHECKOUT
+// ==========================================
+
+app.MapPost("/api/checkout", async (List<Item> items, Db db) =>
+{
+    foreach (var i in items)
+    {
         var bk = await db.Books.FindAsync(i.Id);
-        if (bk == null || bk.Stock < i.Qty) return Results.BadRequest($"Stock insuficiente: {bk?.Title}");
+
+        if (bk == null || bk.Stock < i.Qty)
+        {
+            return Results.BadRequest($"Stock insuficiente: {bk?.Title}");
+        }
+
         bk.Stock -= i.Qty;
     }
-    await db.SaveChangesAsync(); return Results.Ok();
+
+    await db.SaveChangesAsync();
+
+    return Results.Ok();
+
 }).RequireAuthorization();
+
+// ==========================================
+// RUN APPLICATION
+// ==========================================
 
 app.Run();
 
-record Reg(string Name, string Email, string Password); record Login(string Email, string Password); record Item(int Id, int Qty);
-class User { public int Id { get; set; } public string Name { get; set; } = ""; public string Email { get; set; } = ""; public string PasswordHash { get; set; } = ""; public string Role { get; set; } = "Cliente"; }
-class Book { public int Id { get; set; } public string Title { get; set; } = ""; public string Author { get; set; } = ""; public string Description { get; set; } = ""; public decimal Price { get; set; } public int Stock { get; set; } public string? ImageUrl { get; set; } }
+// ==========================================
+// RECORDS
+// ==========================================
+
+record Reg(string Name, string Email, string Password);
+
+record Login(string Email, string Password);
+
+record Item(int Id, int Qty);
+
+// ==========================================
+// ENTITIES
+// ==========================================
+
+class User
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public string Email { get; set; } = "";
+
+    public string PasswordHash { get; set; } = "";
+
+    public string Role { get; set; } = "Cliente";
+}
+
+class Book
+{
+    public int Id { get; set; }
+
+    public string Title { get; set; } = "";
+
+    public string Author { get; set; } = "";
+
+    public string Description { get; set; } = "";
+
+    public decimal Price { get; set; }
+
+    public int Stock { get; set; }
+
+    public string? ImageUrl { get; set; }
+}
+
+// ==========================================
+// DATABASE CONTEXT
+// ==========================================
+
 class Db(DbContextOptions<Db> o) : DbContext(o)
 {
     public DbSet<User> Users => Set<User>();
+
     public DbSet<Book> Books => Set<Book>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -136,7 +390,20 @@ class Db(DbContextOptions<Db> o) : DbContext(o)
             .HasPrecision(10, 2);
     }
 }
-interface IStorage { Task<string> Save(IFormFile f); }
+
+// ==========================================
+// STORAGE INTERFACE
+// ==========================================
+
+interface IStorage
+{
+    Task<string> Save(IFormFile f);
+}
+
+// ==========================================
+// LOCAL STORAGE
+// ==========================================
+
 class LocalStorage(IConfiguration configuration) : IStorage
 {
     public async Task<string> Save(IFormFile f)
@@ -154,18 +421,40 @@ class LocalStorage(IConfiguration configuration) : IStorage
         var name = $"{Guid.NewGuid()}{Path.GetExtension(f.FileName)}";
 
         using var fs = File.Create(Path.Combine(dir, name));
+
         await f.CopyToAsync(fs);
 
         return $"/uploads/{name}";
     }
 }
-class S3Storage(IConfiguration c) : IStorage {
-    public async Task<string> Save(IFormFile f) {
-        var bucket = c["Storage:Bucket"]!; var region = c["Storage:Region"]!;
-        using var s3 = new AmazonS3Client(RegionEndpoint.GetBySystemName(region)); // credenciales: rol IAM / variables AWS_*
+
+// ==========================================
+// AWS S3 STORAGE
+// ==========================================
+
+class S3Storage(IConfiguration c) : IStorage
+{
+    public async Task<string> Save(IFormFile f)
+    {
+        var bucket = c["Storage:Bucket"]!;
+        var region = c["Storage:Region"]!;
+
+        using var s3 = new AmazonS3Client(
+            RegionEndpoint.GetBySystemName(region)
+        );
+
         var key = $"libros/{Guid.NewGuid()}{Path.GetExtension(f.FileName)}";
+
         using var st = f.OpenReadStream();
-        await s3.PutObjectAsync(new PutObjectRequest { BucketName = bucket, Key = key, InputStream = st, ContentType = f.ContentType });
+
+        await s3.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = bucket,
+            Key = key,
+            InputStream = st,
+            ContentType = f.ContentType
+        });
+
         return $"https://{bucket}.s3.{region}.amazonaws.com/{key}";
     }
 }
